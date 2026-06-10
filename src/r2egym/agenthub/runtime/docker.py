@@ -43,7 +43,7 @@ from kubernetes import client, config, watch
 # For Kubernetes exec.
 from kubernetes.stream import stream
 
-DEFAULT_NAMESPACE = "default"
+DEFAULT_NAMESPACE = os.environ.get("R2E_K8S_NAMESPACE", "default")
 DOCKER_PATH = "/root/.venv/bin:/root/.local/bin:/root/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 from swebench.harness.constants import (
@@ -234,6 +234,14 @@ class DockerRuntime(ExecutionEnvironment):
 
         env_vars = {"PATH": DOCKER_PATH, **docker_kwargs.get("environment", {})}
         env_spec = [{"name": k, "value": str(v)} for k, v in env_vars.items()]
+        # Optionally rewrite the sandbox image to a mirror registry (e.g. GCP Artifact
+        # Registry) to dodge Docker Hub pull-rate limits. R2E_IMAGE_REGISTRY_PREFIX
+        # rewrites docker.io/<name> -> <prefix>/<name>.
+        _img_prefix = os.environ.get("R2E_IMAGE_REGISTRY_PREFIX")
+        pod_image = docker_image
+        if _img_prefix:
+            _bare = docker_image.split("docker.io/", 1)[-1]
+            pod_image = f"{_img_prefix.rstrip('/')}/{_bare}"
         pod_body = {
             "apiVersion": "v1",
             "kind": "Pod",
@@ -243,7 +251,7 @@ class DockerRuntime(ExecutionEnvironment):
                 "containers": [
                     {
                         "name": pod_name,
-                        "image": docker_image,
+                        "image": pod_image,
                         "command": ["/bin/sh", "-c"],
                         "args": [command] if isinstance(command, str) else command,
                         "stdin": True,
@@ -254,18 +262,31 @@ class DockerRuntime(ExecutionEnvironment):
                         },
                     }
                 ],
-                "imagePullSecrets": [{"name": "dockerhub-pro"}],
-                "nodeSelector": {"karpenter.sh/nodepool": "bigcpu-standby"},
                 "tolerations": [
                     {
                         "key": "node.kubernetes.io/disk-pressure",
                         "operator": "Exists",
                         "effect": "NoExecute",
                         "tolerationSeconds": 10800
-                    }
+                    },
+                    # Allow scheduling onto our reserved nodes (master-02/03).
+                    {
+                        "key": "reserved-for",
+                        "value": "gavin",
+                        "operator": "Equal",
+                        "effect": "NoSchedule",
+                    },
                 ],
             },
         }
+        # Optional infra knobs (env-driven so we don't hardcode cluster specifics).
+        _pull_secret = os.environ.get("R2E_K8S_IMAGE_PULL_SECRET")
+        if _pull_secret:
+            pod_body["spec"]["imagePullSecrets"] = [{"name": _pull_secret}]
+        _nodepool = os.environ.get("R2E_K8S_NODE_SELECTOR")  # e.g. "kubernetes.io/hostname=master-01"
+        if _nodepool and "=" in _nodepool:
+            _k, _v = _nodepool.split("=", 1)
+            pod_body["spec"]["nodeSelector"] = {_k: _v}
 
         # Create the Pod with retry logic & efficiently monitor with K8 Watch
         max_retries = 5

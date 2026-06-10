@@ -162,7 +162,8 @@ class Agent:
                 tools = [search_tool, file_editor, r2egym_bash_execute_tool, finish_tool]
             elif self.scaffold == "openhands" or self.scaffold == "sweagent":
                 tools = [str_replace_editor_tool, execute_bash_tool, submit_tool]
-            if "vertex" not in self.llm_name.lower():
+            _is_anthropic = ("sonnet" in self.llm_name.lower()) or ("claude" in self.llm_name.lower())
+            if "vertex" not in self.llm_name.lower() and _is_anthropic:
                 self.logger.warning(f"using prompt caching for {self.llm_name}")
                 # vertex is not supported yet: https://cloud.google.com/vertex-ai/generative-ai/docs/partner-models/claude-prompt-caching
                 # litellm might need dev install with vertex: https://github.com/BerriAI/litellm/issues/6898
@@ -330,6 +331,7 @@ class Agent:
         support_fn_calling = (
             "gpt" in self.llm_name
             or "sonnet" in self.llm_name
+            or "glm" in self.llm_name.lower()
             or "o3" in self.llm_name
             or "o4" in self.llm_name
             and "qwen" not in self.llm_name
